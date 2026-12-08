@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Painel de tráfego - GLOBAL-V2 (NE8000)</title>
+<style>
+  :root { --bg:#0f1420; --card:#171f2e; --line:#26324a; --txt:#e6ebf5; --mut:#8a97b3;
+          --ok:#3fb980; --warn:#e8b339; --bad:#ef5d5d; --acc:#5b8def; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+         background:var(--bg); color:var(--txt); }
+  header { display:flex; flex-wrap:wrap; gap:12px 24px; align-items:center;
+           justify-content:space-between; padding:14px 20px; border-bottom:1px solid var(--line); }
+  h1 { font-size:18px; margin:0; }
+  .meta { color:var(--mut); font-size:12px; display:flex; gap:14px; flex-wrap:wrap; }
+  .pill { padding:2px 8px; border-radius:99px; background:var(--line); color:var(--txt); }
+  .pill.ok { background:#1f4d3a; } .pill.bad { background:#5a2323; } .pill.warn { background:#5a4a1c; }
+  main { padding:16px 20px; display:grid; gap:16px; }
+  .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:12px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
+  .kpi .lbl { color:var(--mut); font-size:12px; }
+  .kpi .val { font-size:22px; font-weight:600; margin-top:4px; }
+  .kpi .sub { color:var(--mut); font-size:12px; }
+  .controls { display:flex; flex-wrap:wrap; gap:10px 16px; align-items:center; }
+  .controls label { color:var(--mut); font-size:12px; display:flex; gap:6px; align-items:center; }
+  input[type=number], input[type=text], select, button {
+    background:#0c1220; color:var(--txt); border:1px solid var(--line); border-radius:6px;
+    padding:5px 8px; font:inherit; }
+  input[type=number] { width:80px; }
+  input[type=text] { width:200px; }
+  button { cursor:pointer; } button:hover { border-color:var(--acc); }
+  button.on { background:var(--acc); border-color:var(--acc); }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { padding:7px 8px; border-bottom:1px solid var(--line); text-align:right; white-space:nowrap; }
+  th { color:var(--mut); font-weight:500; cursor:pointer; user-select:none; position:sticky; top:0; background:var(--card); }
+  th.l, td.l { text-align:left; }
+  tr:hover td { background:#1c2638; }
+  tr.alerta td { background:#3a1f25; }
+  .bar { height:6px; background:#0c1220; border-radius:3px; overflow:hidden; min-width:70px; }
+  .bar > i { display:block; height:100%; background:var(--bad); }
+  .chk { width:16px; height:16px; }
+  .scroll { max-height:460px; overflow:auto; }
+  #chart { width:100%; height:300px; display:block; }
+  .legend { display:flex; flex-wrap:wrap; gap:6px 14px; margin-top:8px; font-size:12px; color:var(--mut); }
+  .sw { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:6px; vertical-align:middle; }
+  .erro { background:#4a1d22; border:1px solid var(--bad); padding:10px 14px; border-radius:8px; display:none; }
+  .vazio { color:var(--mut); padding:20px; text-align:center; }
+  .dim { color:var(--mut); }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1 id="titulo">Política de tráfego</h1>
+    <div class="meta" id="meta"></div>
+  </div>
+  <div class="meta">
+    <span id="estadoColeta" class="pill">aguardando</span>
+    <span>Atualizado: <b id="atualizado">—</b></span>
+    <span>Próxima leitura em: <b id="contagem">—</b></span>
+    <button id="pausar">Pausar</button>
+  </div>
+</header>
+
+<main>
+  <div class="erro" id="erro"></div>
+
+  <div class="kpis">
+    <div class="card kpi"><div class="lbl">Pacotes/s (total)</div><div class="val" id="kPps">—</div><div class="sub" id="kBps"></div></div>
+    <div class="card kpi"><div class="lbl">Descartados/s</div><div class="val" id="kDrop">—</div><div class="sub" id="kDropBps"></div></div>
+    <div class="card kpi"><div class="lbl">Classificadores</div><div class="val" id="kQtd">—</div><div class="sub" id="kAlerta"></div></div>
+    <div class="card kpi"><div class="lbl">CAR em vermelho</div><div class="val" id="kCar">—</div><div class="sub">classificadores com descarte pelo CAR agora</div></div>
+  </div>
+
+  <div class="card controls">
+    <label>Alertar se descarte ≥ <input type="number" id="limite" value="5" min="0" max="100" step="0.5"> %</label>
+    <label>Filtrar <input type="text" id="filtro" placeholder="nome ou comportamento"></label>
+    <label>Gráfico
+      <select id="metrica">
+        <option value="pps">pacotes/s</option>
+        <option value="bps">bits/s</option>
+        <option value="dropped_pps">descartados/s</option>
+      </select>
+    </label>
+    <label><input type="checkbox" id="somenteAlerta"> só alertas</label>
+    <span class="dim" id="dica">Clique no nome de uma coluna para ordenar. Marque classificadores para o gráfico.</span>
+  </div>
+
+  <div class="card">
+    <div class="scroll">
+      <table>
+        <thead>
+          <tr>
+            <th class="l" data-k="sel">Gráfico</th>
+            <th class="l" data-k="name">Classificador</th>
+            <th class="l" data-k="behavior">Comportamento</th>
+            <th data-k="pps">Pkts/s</th>
+            <th data-k="bps">Bits/s</th>
+            <th data-k="dropped_pps">Desc./s</th>
+            <th data-k="drop_pct_rate">% desc. (30 s)</th>
+            <th data-k="drop_pct_total">% desc. (total)</th>
+            <th data-k="matched_pkts">Pkts total</th>
+            <th data-k="car">CAR</th>
+          </tr>
+        </thead>
+        <tbody id="corpo"></tbody>
+      </table>
+      <div class="vazio" id="vazio" style="display:none">Sem dados.</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div id="tituloGrafico" class="dim" style="margin-bottom:6px">Histórico</div>
+    <svg id="chart" viewBox="0 0 900 300" preserveAspectRatio="none"></svg>
+    <div class="legend" id="legenda"></div>
+  </div>
+</main>
+
+<script>
+const CORES = ["#5b8def","#3fb980","#e8b339","#ef5d5d","#b07cf0","#3cc6d6","#f08a4b","#d96bb0","#9bd34a","#7d8cff"];
+const ESTADO = { dados:null, historico:{}, sel:new Set(), ordem:{k:"pps", asc:false}, pausado:false, proxima:null };
+const $ = id => document.getElementById(id);
+const fmt = n => (n==null ? "—" : Number(n).toLocaleString("pt-BR"));
+const fmtBits = n => {
+  if (n==null) return "—";
+  const u = ["bit/s","kbit/s","Mbit/s","Gbit/s","Tbit/s"]; let i=0, v=Number(n);
+  while (v>=1000 && i<u.length-1) { v/=1000; i++; }
+  return v.toLocaleString("pt-BR",{maximumFractionDigits:2}) + " " + u[i];
+};
+const pct = n => (n==null ? "—" : Number(n).toLocaleString("pt-BR",{maximumFractionDigits:2}) + " %");
+const esc = s => String(s??"").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+function corDe(nome) {
+  const lista = [...ESTADO.sel];
+  const i = lista.indexOf(nome);
+  return CORES[i % CORES.length];
+}
+
+function filtrados() {
+  if (!ESTADO.dados) return [];
+  const f = $("filtro").value.trim().toLowerCase();
+  const lim = Number($("limite").value) || 0;
+  const soAlerta = $("somenteAlerta").checked;
+  let lista = ESTADO.dados.classifiers.filter(c =>
+    !f || c.name.toLowerCase().includes(f) || String(c.behavior||"").toLowerCase().includes(f));
+  if (soAlerta) lista = lista.filter(c => c.drop_pct_rate >= lim || c.dropped_pps > 0);
+  const {k, asc} = ESTADO.ordem;
+  const valor = c => k==="sel" ? (ESTADO.sel.has(c.name)?1:0)
+                   : k==="car" ? (c.car ? (c.car.estado==="vermelho"?1:0) : -1)
+                   : (c[k] ?? "");
+  lista.sort((a,b) => { const x=valor(a), y=valor(b);
+    return (x<y?-1:x>y?1:0) * (asc?1:-1); });
+  return lista;
+}
+
+function renderKpis() {
+  const d = ESTADO.dados; if (!d) return;
+  const cs = d.classifiers;
+  const pps = cs.reduce((s,c)=>s+c.pps,0), bps = cs.reduce((s,c)=>s+c.bps,0);
+  const dpps = cs.reduce((s,c)=>s+c.dropped_pps,0), dbps = cs.reduce((s,c)=>s+c.dropped_bps,0);
+  const lim = Number($("limite").value) || 0;
+  const alertas = cs.filter(c => c.drop_pct_rate >= lim && c.dropped_pps > 0).length;
+  const car = cs.filter(c => c.car && c.car.estado==="vermelho").length;
+  $("kPps").textContent = fmt(pps); $("kBps").textContent = fmtBits(bps);
+  $("kDrop").textContent = fmt(dpps); $("kDropBps").textContent = fmtBits(dbps);
+  $("kQtd").textContent = fmt(cs.length);
+  $("kAlerta").textContent = alertas + " em alerta (≥ " + lim + " %)";
+  $("kCar").textContent = car;
+}
+
+function renderTabela() {
+  const lista = filtrados();
+  const lim = Number($("limite").value) || 0;
+  $("corpo").innerHTML = lista.map(c => {
+    const alerta = c.drop_pct_rate >= lim && c.dropped_pps > 0;
+    const carTxt = !c.car ? '<span class="dim">—</span>' :
+      (c.car.estado==="vermelho" ? '<span class="pill bad">vermelho</span>' : '<span class="pill ok">verde</span>');
+    const barra = Math.min(100, c.drop_pct_rate);
+    return `<tr class="${alerta?'alerta':''}">
+      <td class="l"><input type="checkbox" class="chk" data-n="${esc(c.name)}" ${ESTADO.sel.has(c.name)?'checked':''}></td>
+      <td class="l"><b>${esc(c.name)}</b></td>
+      <td class="l dim">${esc(c.behavior)}</td>
+      <td>${fmt(c.pps)}</td>
+      <td>${fmtBits(c.bps)}</td>
+      <td>${fmt(c.dropped_pps)}</td>
+      <td><div class="bar"><i style="width:${barra}%"></i></div>${pct(c.drop_pct_rate)}</td>
+      <td>${pct(c.drop_pct_total)}</td>
+      <td>${fmt(c.matched_pkts)}</td>
+      <td>${carTxt}</td>
+    </tr>`;
+  }).join("");
+  $("vazio").style.display = lista.length ? "none" : "block";
+}
+
+function renderGrafico() {
+  const svg = $("chart"), W=900, H=300, pad={l:60,r:16,t:12,b:26};
+  const m = $("metrica").value;
+  const nomes = [...ESTADO.sel];
+  const nomesMet = {pps:"pacotes/s", bps:"bits/s", dropped_pps:"descartados/s"}[m];
+  $("tituloGrafico").textContent = "Histórico - " + nomesMet + " (últimas leituras, 1 por minuto)";
+  if (!nomes.length) {
+    svg.innerHTML = `<text x="${W/2}" y="${H/2}" fill="#8a97b3" text-anchor="middle">Marque classificadores na tabela para ver o gráfico.</text>`;
+    $("legenda").innerHTML = ""; return;
+  }
+  const series = nomes.map(n => ({n, pts:(ESTADO.historico[n]||[])}));
+  const tamanho = Math.max(...series.map(s=>s.pts.length), 2);
+  let max = 0;
+  series.forEach(s => s.pts.forEach(p => { max = Math.max(max, Number(p[m])||0); }));
+  if (max===0) max = 1;
+  const x = i => pad.l + (i/(tamanho-1)) * (W-pad.l-pad.r);
+  const y = v => H-pad.b - (v/max) * (H-pad.t-pad.b);
+  let g = "";
+  for (let i=0;i<=4;i++) {
+    const v = max*i/4, yy = y(v);
+    g += `<line x1="${pad.l}" x2="${W-pad.r}" y1="${yy}" y2="${yy}" stroke="#26324a"/>`;
+    g += `<text x="${pad.l-6}" y="${yy+4}" fill="#8a97b3" font-size="11" text-anchor="end">${fmt(Math.round(v))}</text>`;
+  }
+  series.forEach((s,idx) => {
+    if (!s.pts.length) return;
+    const cor = CORES[idx % CORES.length];
+    const d = s.pts.map((p,i)=>`${i?'L':'M'}${x(i + (tamanho - s.pts.length))},${y(Number(p[m])||0)}`).join(" ");
+    g += `<path d="${d}" fill="none" stroke="${cor}" stroke-width="2"/>`;
+  });
+  const primeiro = series.find(s=>s.pts.length);
+  if (primeiro) {
+    const ini = primeiro.pts[0].t, fim = primeiro.pts[primeiro.pts.length-1].t;
+    g += `<text x="${pad.l}" y="${H-6}" fill="#8a97b3" font-size="11">${ini}</text>`;
+    g += `<text x="${W-pad.r}" y="${H-6}" fill="#8a97b3" font-size="11" text-anchor="end">${fim}</text>`;
+  }
+  svg.innerHTML = g;
+  $("legenda").innerHTML = series.map((s,idx)=>
+    `<span><i class="sw" style="background:${CORES[idx%CORES.length]}"></i>${esc(s.n)}</span>`).join("");
+}
+
+function renderCabecalho() {
+  const d = ESTADO.dados;
+  if (!d) return;
+  $("titulo").textContent = "Política de tráfego " + (d.policy||"");
+  $("meta").innerHTML = [
+    d.slot ? "Slot " + esc(d.slot) : "",
+    d.applied ? "Aplicada em " + esc(d.applied) : "",
+    d.status ? '<span class="pill ' + (d.status.startsWith("OK")?"ok":"warn") + '">' + esc(d.status) + '</span>' : ""
+  ].filter(Boolean).map(t=>`<span>${t}</span>`).join("");
+}
+
+function render() {
+  renderCabecalho(); renderKpis(); renderTabela(); renderGrafico();
+}
+
+async function buscar() {
+  try {
+    const r = await fetch("/api/data", {cache:"no-store"});
+    const j = await r.json();
+    ESTADO.historico = j.historico || {};
+    if (j.dados) ESTADO.dados = j.dados;
+    $("atualizado").textContent = j.atualizado_em ? j.atualizado_em.replace("T"," ").replace(/([+-]\d\d:\d\d)$/,"") + " (GMT-3)" : "—";
+    ESTADO.proxima = j.proxima_em ? new Date(j.proxima_em) : null;
+    const pill = $("estadoColeta");
+    if (j.ok) { pill.textContent = "conectado"; pill.className = "pill ok"; }
+    else { pill.textContent = j.dados ? "erro (mostrando última leitura)" : "erro"; pill.className = "pill bad"; }
+    const e = $("erro");
+    if (j.erro) { e.style.display="block"; e.textContent = "Falha na última coleta: " + j.erro; }
+    else e.style.display="none";
+    if (!ESTADO.sel.size && ESTADO.dados) {
+      // seleção inicial: os 5 classificadores com maior taxa
+      [...ESTADO.dados.classifiers].sort((a,b)=>b.pps-a.pps).slice(0,5).forEach(c=>ESTADO.sel.add(c.name));
+    }
+    render();
+  } catch (err) {
+    const e = $("erro"); e.style.display="block";
+    e.textContent = "Não foi possível falar com o coletor (" + err + "). Verifique se o coletor.py está rodando.";
+  }
+}
+
+// eventos
+$("corpo").addEventListener("change", ev => {
+  const n = ev.target.dataset.n; if (!n) return;
+  ev.target.checked ? ESTADO.sel.add(n) : ESTADO.sel.delete(n);
+  renderGrafico();
+});
+document.querySelectorAll("th[data-k]").forEach(th => th.addEventListener("click", () => {
+  const k = th.dataset.k;
+  ESTADO.ordem = {k, asc: ESTADO.ordem.k===k ? !ESTADO.ordem.asc : false};
+  renderTabela();
+}));
+["filtro","limite","metrica","somenteAlerta"].forEach(id =>
+  $(id).addEventListener("input", () => { renderKpis(); renderTabela(); renderGrafico(); }));
+$("pausar").addEventListener("click", () => {
+  ESTADO.pausado = !ESTADO.pausado;
+  $("pausar").textContent = ESTADO.pausado ? "Retomar" : "Pausar";
+  $("pausar").classList.toggle("on", ESTADO.pausado);
+});
+
+// atualização: busca a cada 5 s (o coletor atualiza a cada 60 s); contagem regressiva
+setInterval(() => { if (!ESTADO.pausado) buscar(); }, 5000);
+setInterval(() => {
+  if (!ESTADO.proxima) { $("contagem").textContent = "—"; return; }
+  const s = Math.max(0, Math.round((ESTADO.proxima - Date.now())/1000));
+  $("contagem").textContent = s + " s";
+}, 1000);
+buscar();
+</script>
+</body>
+</html>
